@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, height=device-height, user-scalable=0">
+<title>Gingr 2.0</title>
+<style>
+	html, body { padding: 0; margin: 0; overflow: hidden; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #26292f; background: #f6f6f6; }
+	#screen { width: 100%; height: 100%; display: none; }
+	#loading { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; text-align: center; padding: 0 24px; }
+	#loading h1 { font-size: 28px; font-weight: 600; margin: 0 0 6px; }
+	#loading p { margin: 6px 0; max-width: 560px; line-height: 1.45; }
+	#status { color: #008282; font-weight: 600; min-height: 1.4em; }
+	#status.error { color: #b02828; }
+	#bar { width: 280px; height: 6px; border-radius: 3px; background: #dcdcdc; margin: 14px 0 10px; overflow: hidden; }
+	#fill { width: 0; height: 100%; background: #00a0a0; transition: width .2s; }
+	.note { font-size: 13px; color: #666; }
+</style>
+</head>
+<body>
+<div id="loading">
+	<h1>Gingr 2.0</h1>
+	<p>Interactive visualization of core-genome alignments and phylogenetic trees.</p>
+	<div id="bar"><div id="fill"></div></div>
+	<p id="status">Loading&hellip;</p>
+	<p class="note">Files you open are read by this page in your browser. They are not uploaded anywhere.</p>
+	<noscript><p>JavaScript is needed to run Gingr in the browser.</p></noscript>
+</div>
+<div id="screen"></div>
+
+<script>
+// Gingr uses threads, which browsers only allow on a page that is "cross-origin
+// isolated". A server can say so with two headers; where it cannot (GitHub
+// Pages), isolation-worker.js adds them, after one reload of the page.
+
+const statusLine = document.getElementById('status');
+
+function fail(text)
+{
+	statusLine.className = 'error';
+	statusLine.textContent = text;
+	document.getElementById('bar').style.display = 'none';
+}
+
+async function isolate()
+{
+	if ( window.crossOriginIsolated )
+	{
+		return true;
+	}
+	
+	if ( location.protocol === 'file:' )
+	{
+		// opened from a folder: browsers do not let such a page load the program
+		fail('This page was opened as a file, which browsers do not allow to run programs like Gingr. In its folder, run "python3 serve.py" (on a Mac, double-click "Start Gingr.command") and it will open in the browser; or put the folder on a web server.');
+		return false;
+	}
+	
+	if ( ! ('serviceWorker' in navigator) || ! window.isSecureContext )
+	{
+		fail('This browser or address cannot run Gingr: it needs a secure (https) page and service workers. The desktop application has no such limits.');
+		return false;
+	}
+	
+	if ( sessionStorage.getItem('gingrIsolationTried') )
+	{
+		sessionStorage.removeItem('gingrIsolationTried');
+		fail('This browser did not allow the threads Gingr needs (try a current Chrome, Edge, Firefox or Safari, not in private browsing), or use the desktop application.');
+		return false;
+	}
+	
+	try
+	{
+		await navigator.serviceWorker.register('isolation-worker.js');
+		await navigator.serviceWorker.ready;
+	}
+	catch ( error )
+	{
+		console.error(error);
+		fail('This browser did not allow what Gingr needs to start (' + (error && error.message ? error.message : error) + '). Try a current Chrome, Edge, Firefox or Safari, not in private browsing, or use the desktop application.');
+		return false;
+	}
+	
+	sessionStorage.setItem('gingrIsolationTried', '1');
+	location.reload();
+	return false;
+}
+
+async function start()
+{
+	if ( ! await isolate() )
+	{
+		return;
+	}
+	
+	sessionStorage.removeItem('gingrIsolationTried');
+	
+	const screen = document.getElementById('screen');
+	const loading = document.getElementById('loading');
+	
+	// The program itself (gingr.wasm) is large. It is published compressed,
+	// as gingr.wasm.gz, where files have a size limit or the server does not
+	// compress them itself; if that file is there it is used, if not the
+	// loader fetches gingr.wasm as usual.
+	
+	const fill = document.getElementById('fill');
+	let wasmBinary;
+	
+	try
+	{
+		const response = await fetch('gingr.wasm.gz');
+		
+		if ( response.ok && response.body && 'DecompressionStream' in window )
+		{
+			const total = Number(response.headers.get('Content-Length')) || 11e6;
+			let received = 0;
+			const counted = response.body.pipeThrough(new TransformStream({
+				transform(chunk, controller)
+				{
+					received += chunk.length;
+					fill.style.width = Math.min(100, 100 * received / total) + '%';
+					controller.enqueue(chunk);
+				}
+			}));
+			
+			let bytes = new Uint8Array(await new Response(counted).arrayBuffer());
+			
+			// compressed, unless the server has already undone that
+			if ( bytes[0] === 0x1f && bytes[1] === 0x8b )
+			{
+				const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+				bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+			}
+			
+			// "\0asm": a WebAssembly program
+			if ( bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d )
+			{
+				wasmBinary = bytes.buffer;
+			}
+		}
+	}
+	catch ( error )
+	{
+		console.warn('gingr.wasm.gz not used: ' + error);
+		wasmBinary = undefined;
+	}
+	
+	fill.style.width = wasmBinary ? '100%' : '50%';
+	statusLine.textContent = 'Starting\u2026';
+	
+	try
+	{
+		await qtLoad({
+			qt: {
+				onLoaded: () => { loading.style.display = 'none'; screen.style.display = 'block'; },
+				onExit: exitData => {
+					screen.style.display = 'none';
+					loading.style.display = 'flex';
+					fail(exitData.crashed ? 'Gingr stopped unexpectedly' + (exitData.text ? ' (' + exitData.text + ')' : '') + '. Reload the page to start again.' : 'Gingr was closed. Reload the page to start again.');
+				},
+				entryFunction: window.gingr_entry,
+				containerElements: [screen],
+			},
+			...(wasmBinary ? {wasmBinary: wasmBinary} : {})
+		});
+	}
+	catch ( error )
+	{
+		console.error(error);
+		fail('Gingr could not be started: ' + (error && error.message ? error.message : error));
+	}
+}
+
+window.addEventListener('load', () => start().catch(error => { console.error(error); fail('Gingr could not be started: ' + (error && error.message ? error.message : error)); }));
+</script>
+<script src="gingr.js"></script>
+<script src="qtloader.js"></script>
+</body>
+</html>
