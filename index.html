@@ -12,6 +12,7 @@
 	#loading p { margin: 6px 0; max-width: 560px; line-height: 1.45; }
 	#status { color: #008282; font-weight: 600; min-height: 1.4em; }
 	#status.error { color: #b02828; }
+	#small button { font: inherit; padding: 8px 18px; border-radius: 6px; border: 1px solid #008282; background: #fff; color: #006a6a; cursor: pointer; }
 	#bar { width: 280px; height: 6px; border-radius: 3px; background: #dcdcdc; margin: 14px 0 10px; overflow: hidden; }
 	#fill { width: 0; height: 100%; background: #00a0a0; transition: width .2s; }
 	.note { font-size: 13px; color: #666; }
@@ -23,6 +24,10 @@
 	<p>Interactive visualization of core-genome alignments and phylogenetic trees.</p>
 	<div id="bar"><div id="fill"></div></div>
 	<p id="status">Loading&hellip;</p>
+	<div id="small" style="display:none">
+		<p><strong>Gingr is made for a computer:</strong> a larger screen and a mouse or trackpad. On a phone or a small tablet it is hard to use.</p>
+		<p><button id="anyway" type="button">Open it anyway</button></p>
+	</div>
 	<p class="note">Files you open are read by this page in your browser. They are not uploaded anywhere.</p>
 	<noscript><p>JavaScript is needed to run Gingr in the browser.</p></noscript>
 </div>
@@ -86,8 +91,45 @@ async function isolate()
 	return false;
 }
 
+function smallScreen()
+{
+	// a phone or small tablet: little room, and a finger for a mouse
+	const small = Math.min(window.innerWidth, window.innerHeight) < 600;
+	const touchOnly = window.matchMedia && window.matchMedia('(pointer: coarse)').matches && ! window.matchMedia('(any-pointer: fine)').matches;
+	
+	return small || touchOnly;
+}
+
+function confirmSmallScreen()
+{
+	// says what to expect, before the program (11 MB) is downloaded
+	
+	if ( ! smallScreen() || sessionStorage.getItem('gingrSmallScreenOk') )
+	{
+		return Promise.resolve();
+	}
+	
+	document.getElementById('small').style.display = 'block';
+	document.getElementById('bar').style.display = 'none';
+	statusLine.textContent = '';
+	
+	return new Promise(resolve =>
+	{
+		document.getElementById('anyway').addEventListener('click', () =>
+		{
+			sessionStorage.setItem('gingrSmallScreenOk', '1'); // also after the reload
+			document.getElementById('small').style.display = 'none';
+			document.getElementById('bar').style.display = '';
+			statusLine.textContent = 'Loading\u2026';
+			resolve();
+		});
+	});
+}
+
 async function start()
 {
+	await confirmSmallScreen();
+	
 	if ( ! await isolate() )
 	{
 		return;
