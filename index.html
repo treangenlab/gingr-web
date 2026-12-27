@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, height=device-height, user-scalable=0">
 <title>Gingr 2.0</title>
 <style>
-	html, body { padding: 0; margin: 0; overflow: hidden; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #26292f; background: #f6f6f6; }
+	html, body { padding: 0; margin: 0; overflow: hidden; height: 100%; overscroll-behavior: none; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #26292f; background: #f6f6f6; }
 	#screen { width: 100%; height: 100%; display: none; }
 	#loading { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; text-align: center; padding: 0 24px; }
 	#loading h1 { font-size: 28px; font-weight: 600; margin: 0 0 6px; }
@@ -196,6 +196,7 @@ async function start()
 			qt: {
 				onLoaded: () => { loading.style.display = 'none'; screen.style.display = 'block'; },
 				onExit: exitData => {
+					workspaceOpen = false; // nothing left to lose
 					screen.style.display = 'none';
 					loading.style.display = 'flex';
 					fail(exitData.crashed ? 'Gingr stopped unexpectedly' + (exitData.text ? ' (' + exitData.text + ')' : '') + '. Reload the page to start again.' : 'Gingr was closed. Reload the page to start again.');
@@ -212,6 +213,56 @@ async function start()
 		fail('Gingr could not be started: ' + (error && error.message ? error.message : error));
 	}
 }
+
+// Leaving the page (back, reload, closing the tab) discards the open workspace
+// and any changes to it, so the user is asked first. With nothing open, the
+// page is left without a question. (overscroll-behavior, above, is for the same
+// reason: in some browsers a sideways swipe would otherwise go back a page.)
+
+let workspaceOpen = false;
+let leaving = false; // the user has said yes
+
+// called by Gingr (Platform::setWorkspaceOpen)
+window.gingrSetWorkspaceOpen = open =>
+{
+	workspaceOpen = open;
+	
+	// Going back is the easiest to do by accident (a swipe), and some browsers
+	// do not ask then. It first leads from this extra entry in the history to
+	// the one before it, which is still this page.
+	if ( open && ! (history.state && history.state.gingrOpen) )
+	{
+		history.pushState({gingrOpen: true}, '');
+	}
+};
+
+window.addEventListener('popstate', event =>
+{
+	if ( leaving || (event.state && event.state.gingrOpen) )
+	{
+		return;
+	}
+	
+	if ( workspaceOpen && ! window.confirm('Exit Gingr?\n\nThe open workspace will be closed, and any changes that are not saved will be lost.') )
+	{
+		history.forward(); // to the extra entry, for the next time
+		return;
+	}
+	
+	leaving = true;
+	setTimeout(() => { leaving = false; }, 2000); // there may be no page to go back to
+	history.back();
+});
+
+// Everything else. The words are the browser's own: a page cannot choose them.
+window.addEventListener('beforeunload', event =>
+{
+	if ( workspaceOpen && ! leaving )
+	{
+		event.preventDefault();
+		event.returnValue = 'open'; // for older browsers
+	}
+});
 
 window.addEventListener('load', () => start().catch(error => { console.error(error); fail('Gingr could not be started: ' + (error && error.message ? error.message : error)); }));
 </script>
